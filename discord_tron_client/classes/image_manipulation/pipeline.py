@@ -9,6 +9,9 @@ from discord_tron_client.classes.image_manipulation.pipeline_runners.overrides.p
 from discord_tron_client.classes.image_manipulation.pipeline_runners.overrides.z_image import (
     ZImagePipeline,
 )
+from discord_tron_client.classes.image_manipulation.pipeline_runners.overrides.hdit_plus import (
+    HDiTPlusPipeline,
+)
 try:
     from discord_tron_client.classes.image_manipulation.pipeline_runners.overrides.stable_cascade.pipeline_combined import (
         StableCascadeCombinedPipeline,
@@ -231,23 +234,29 @@ class PipelineRunner:
         upscaler: bool = False,
     ):
         try:
-            guidance_scale = user_config.get("guidance_scaling", 7.5)
+            is_hdit = isinstance(pipe, HDiTPlusPipeline)
+            default_guidance = 7.5
+            if is_hdit:
+                default_guidance = 3.0 if image is not None else 4.0
+            guidance_scale = user_config.get("guidance_scaling", default_guidance)
             guidance_scale = min(float(guidance_scale), float(20))
 
             self.gpu_power_consumption = 0.0
             generator = self._get_generator(user_config=user_config)
             # Strip the user_config piece from the prompt.
-            prompt = PromptManipulation.remove_duplicate_prompts(prompt, user_config)
+            structured = is_hdit and prompt.lstrip().startswith("{")
+            if not is_hdit:
+                prompt = PromptManipulation.remove_duplicate_prompts(prompt, user_config)
             prompt_embed = None
             negative_embed = None
             pooled_embed = None
             negative_pooled_embed = None
             positive_prompt = user_config.get("positive_prompt", None)
-            if positive_prompt is not None:
+            if not structured and positive_prompt is not None:
                 prompt = f"{prompt} {positive_prompt}"
             user_style = user_config.get("style", None)
             logging.debug(f"User prompt style: {user_style}")
-            if user_style is not None and user_style != "base":
+            if not structured and user_style is not None and user_style != "base":
                 prompt, negative_prompt = PromptManipulation.stylize_prompt(
                     user_prompt=prompt,
                     user_negative=negative_prompt,
@@ -328,7 +337,8 @@ class PipelineRunner:
         sys.stderr = self.tqdm_capture
         batch_size = self.config.maximum_batch_size()
         try:
-            use_latent_result = user_config.get("latent_refiner", True)
+            is_hdit = isinstance(pipe, HDiTPlusPipeline)
+            use_latent_result = not is_hdit and user_config.get("latent_refiner", True)
             denoising_start = None
             preprocessed_images = None
             user_model = user_config.get("model", "")
@@ -366,6 +376,12 @@ class PipelineRunner:
                 pipeline_runner = getattr(
                     self.pipeline_manager, "pipeline_runner", {}
                 ).get("runner")
+            elif is_hdit:
+                pipeline_runner = runner_map["hdit_plus"](
+                    pipeline=pipe,
+                    pipeline_manager=self.pipeline_manager,
+                    diffusion_manager=self,
+                )
             elif (
                 type(pipe) is diffusers.StableDiffusionXLPipeline
                 or "ptx0/s1" in user_model
@@ -513,7 +529,20 @@ class PipelineRunner:
                     setattr(self.pipeline_manager, "pipeline_runner", {})
                 self.pipeline_manager.pipeline_runner["model"] = user_model
                 self.pipeline_manager.pipeline_runner["runner"] = pipeline_runner
-            if image is None:
+            if is_hdit:
+                new_image = pipeline_runner(
+                    prompt=positive_prompt,
+                    negative_prompt=negative_prompt,
+                    image=image,
+                    user_config=user_config,
+                    num_images_per_prompt=batch_size,
+                    height=side_y,
+                    width=side_x,
+                    num_inference_steps=steps,
+                    guidance_scale=guidance_scale,
+                    generator=generator,
+                )
+            elif image is None:
                 preprocessed_images = pipeline_runner(
                     prompt=positive_prompt,
                     negative_prompt=negative_prompt,
@@ -673,7 +702,9 @@ class PipelineRunner:
             promptless_variation,
             upscaler,
         )
-        if not promptless_variation and "kandinsky" not in model_id:
+        if isinstance(pipe, HDiTPlusPipeline):
+            self.prompt_manager = None
+        elif not promptless_variation and "kandinsky" not in model_id:
             self.prompt_manager = self._get_prompt_manager(pipe)
 
         # The final cap-off attempt to clamp memory use.

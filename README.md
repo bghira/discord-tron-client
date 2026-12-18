@@ -103,6 +103,39 @@ poetry install
 poetry run client > worker.log 2>&1
 ```
 
+## SimpleTuner HDiT+
+
+Register the Hub ID as an image model on the master, then select it with
+`!model SimpleTuner/hdit-plus-512px-moe-10e`. Start with 512×512, 30 steps
+and guidance 4. For edits, use `SimpleTuner/hdit-plus-512px-edit`, attach a
+reference image and start with guidance 3. Both dimensions must be multiples
+of 8. The worker also recognizes the dense 128, 256 and 512 px checkpoints,
+the 128 px CC12M JSON model and the 10-expert edit model.
+
+HDiT+ works directly in RGB. The worker skips Compel, SDXL refinement and
+ControlNet tiling. It loads SigLIP from `fancyfeast/so400m-long` and UMT5 from
+`google/umt5-base` on first use. For a JSON prompt, SigLIP receives
+`high_level_description` when present and UMT5 receives the full caption.
+For plain text, append `--coarse_loops=1` to override the checkpoint's loop count.
+
+The worker prefers the root export, then the highest numbered complete
+`checkpoint-N` folder. Within that folder it prefers `transformer_ema` over
+`transformer`. To pin a Hub revision, add a mapping to the worker's
+`config.json` and restart the worker to reload cached pipelines. For example,
+this selects a published edit MoE snapshot.
+
+```json
+{
+    "hdit_plus_revisions": {
+        "SimpleTuner/hdit-plus-512px-edit-moe-10e": "d8d0ea1d6d2ea1d5b575f33416f07f0b2414e37d"
+    }
+}
+```
+
+The inference code adapts [SimpleTuner's HDiT+ implementation](https://github.com/bghira/SimpleTuner/tree/7ae01f5aa3e30ab805fdf0f47eb6a9f9228712d0/simpletuner/helpers/models/hdit_plus)
+under [AGPL-3.0-or-later](discord_tron_client/classes/image_manipulation/pipeline_runners/overrides/hdit_plus/LICENSE).
+It uses PyTorch attention and runs without a SimpleTuner installation.
+
 ## Project Structure 🏗️
 
 * `classes/`: A somewhat-structured folder for many useful classes.

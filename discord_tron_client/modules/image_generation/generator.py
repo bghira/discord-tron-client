@@ -63,7 +63,8 @@ async def generate_image(payload, websocket):
                 discord_msg=discord_msg, websocket=websocket
             )
         # Attach a positive prompt weight to the end so that it's more likely to show up this way.
-        prompt = prompt + " " + positive_prompt
+        if not diffusion.is_hdit_plus_model(model_id):
+            prompt = prompt + " " + positive_prompt
         image = None
         if "image_data" in payload:
             logging.debug(f"Found image data in payload: {payload['image_data']}")

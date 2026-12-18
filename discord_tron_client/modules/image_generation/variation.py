@@ -6,6 +6,7 @@ from discord_tron_client.classes.image_manipulation import (
 from discord_tron_client.classes.image_manipulation.model_manager import (
     TransformerModelManager,
 )
+from discord_tron_client.modules.image_generation import generator
 from discord_tron_client.message.discord import DiscordMessage
 from discord_tron_client.classes.uploader import Uploader
 import tqdm, logging, asyncio, io, base64, torch
@@ -22,6 +23,9 @@ async def promptless_variation(payload, websocket):
     user_config = payload["config"]
     prompt = payload["image_prompt"]
     model_id = user_config["model"]
+    if diffusion.is_hdit_plus_model(model_id):
+        # The master's promptless job puts a status label in image_prompt.
+        return await generator.generate_image({**payload, "image_prompt": ""}, websocket)
     # model_id = "lambdalabs/sd-image-variations-diffusers"
     resolution = user_config["resolution"]
     negative_prompt = user_config["negative_prompt"]
@@ -185,9 +189,8 @@ async def prompt_variation(payload, websocket):
     # We extract the features from the payload and pass them onto the actual generator
     user_config = payload["config"]
     prompt = payload["image_prompt"]
-    # model_id = user_config["model"]
-    # if 'ptx0' not in user_config["model"]:
-    # model_id = "ptx0/sdxl-base"
+    if diffusion.is_hdit_plus_model(user_config["model"]):
+        return await generator.generate_image(payload, websocket)
     model_id = "Lightricks/LTX-Video"
     user_config["model"] = model_id
     resolution = user_config["resolution"]

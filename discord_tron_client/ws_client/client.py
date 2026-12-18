@@ -6,7 +6,6 @@ from discord_tron_client.classes.hardware import HardwareInfo
 from discord_tron_client.classes.app_config import AppConfig
 from discord_tron_client.classes.auth import Auth
 from discord_tron_client.message.job_queue import JobQueueMessage
-from discord_tron_client.classes.worker_processor import WorkerProcessor
 
 
 async def periodic_wakeup(interval, websocket):
@@ -26,6 +25,8 @@ async def periodic_wakeup(interval, websocket):
 async def websocket_client(
     config: AppConfig, startup_sequence: str = None, auth: Auth = None
 ):
+    from discord_tron_client.classes.worker_processor import WorkerProcessor
+
     processor = WorkerProcessor()
     concurrent_slots = config.get_concurrent_slots()
     general_semaphore = asyncio.Semaphore(concurrent_slots)

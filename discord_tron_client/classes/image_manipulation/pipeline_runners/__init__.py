@@ -51,6 +51,9 @@ from discord_tron_client.classes.image_manipulation.pipeline_runners.extra impor
 from discord_tron_client.classes.image_manipulation.pipeline_runners.z_image import (
     ZImagePipelineRunner,
 )
+from discord_tron_client.classes.image_manipulation.pipeline_runners.hdit_plus import (
+    HDiTPlusPipelineRunner,
+)
 
 runner_map = {
     "text2img": Text2ImgPipelineRunner,
@@ -66,6 +69,7 @@ runner_map = {
     "flux": FluxPipelineRunner,
     "ltxvideo": LtxVideoPipelineRunner,
     "z_image": ZImagePipelineRunner,
+    "hdit_plus": HDiTPlusPipelineRunner,
     "stable_cascade": StableCascadePipelineRunner,
     "flux2": Flux2PipelineRunner,
     "kandinsky5_image": Kandinsky5ImagePipelineRunner,

@@ -30,6 +30,10 @@ from diffusers import (
 )
 from diffusers.models.attention_processor import AttnProcessor2_0
 import torch, gc, logging, diffusers, transformers, os, time, psutil
+from discord_tron_client.classes.image_manipulation.pipeline_runners.overrides.hdit_plus import (
+    HDiTPlusPipeline,
+    is_hdit_plus_model,
+)
 
 logger = logging.getLogger("DiffusionPipelineManager")
 logger.setLevel("DEBUG")
@@ -146,13 +150,17 @@ class PipelineRecord:
     def __init__(self, pipeline: Pipeline, model_id: str, location: str):
         self.pipeline = pipeline
         self.model_id = model_id
-        # "cuda", "cpu", or "meta" (fully removed from memory).
+        # "cuda", "mps", "cpu", or "meta" (fully removed from memory).
         self.location = location
         # For usage-based heuristics:
         self.last_access_time = time.time()
         self.usage_count = 0
         # Track creation time so older, less-used pipelines can be offloaded first
         self.creation_time = time.time()
+
+    @property
+    def on_gpu(self):
+        return self.location in ("cuda", "mps")
 
     def update_access(self):
         self.last_access_time = time.time()
@@ -181,6 +189,7 @@ class DiffusionPipelineManager:
         "text2img": DiffusionPipeline,
         "sana": SanaPipeline,
         "pixart": PixArtSigmaPipeline,
+        "hdit_plus": HDiTPlusPipeline,
         "z_image": ZImagePipeline,
         "stable_cascade": StableCascadeCombinedPipeline,
         "ace_step": ACEStepPipeline,
@@ -290,7 +299,7 @@ class DiffusionPipelineManager:
 
         Args:
             record (PipelineRecord): The pipeline record object.
-            device (str): The device to move the pipeline to ("cuda", "cpu", or "meta").
+            device (str): The device to move the pipeline to ("cuda", "mps", "cpu", or "meta").
         """
         if record.location == device:
             return
@@ -323,7 +332,6 @@ class DiffusionPipelineManager:
                         f"Pipeline {record.model_id} VRAM usage is ~{cached_gb:.2f} GB (cached)."
                     )
             else:
-                # Move to CPU or meta
                 record.pipeline.to(device, non_blocking=(device == "cpu"))
             record.location = device
         except Exception as e:
@@ -337,7 +345,7 @@ class DiffusionPipelineManager:
         candidates = [
             r
             for r in self.pipelines.values()
-            if r.location == "cuda" and r.model_id != exclude_model_id
+            if r.on_gpu and r.model_id != exclude_model_id
         ]
         if not candidates:
             return
@@ -355,7 +363,7 @@ class DiffusionPipelineManager:
             return
         record = self.pipelines[model_id]
 
-        if record.location == "cuda":
+        if record.on_gpu:
             self._move_pipeline_to_device(record, "cpu")
 
         logger.info(f"Fully removing pipeline {model_id} from memory.")
@@ -419,13 +427,11 @@ class DiffusionPipelineManager:
         if model_id not in self.pipelines:
             return
         record = self.pipelines[model_id]
-        if record.location == "cuda":
+        if record.location == self.device.type:
             return
-        if self.num_pipelines_on_gpu() < self.max_gpu_pipelines:
-            self._move_pipeline_to_device(record, "cuda")
-        else:
+        if self.num_pipelines_on_gpu() >= self.max_gpu_pipelines:
             self._offload_one_pipeline_from_gpu(exclude_model_id=model_id)
-            self._move_pipeline_to_device(record, "cuda")
+        self._move_pipeline_to_device(record, self.device.type)
 
     def num_pipelines_on_gpu(self) -> int:
         """
@@ -434,7 +440,7 @@ class DiffusionPipelineManager:
         Returns:
             int: The number of pipelines on the GPU.
         """
-        return sum(1 for r in self.pipelines.values() if r.location == "cuda")
+        return sum(r.on_gpu for r in self.pipelines.values())
 
     def clear_pipeline(self, model_id: str) -> None:
         """
@@ -470,6 +476,8 @@ class DiffusionPipelineManager:
             Pipeline: The created pipeline.
         """
         pipeline_class = self.PIPELINE_CLASSES[pipe_type]
+        if pipeline_class is None:
+            raise ImportError(f"Missing dependencies for the {pipe_type} pipeline.")
         if "pixart" in model_id:
             pipeline_class = self.PIPELINE_CLASSES["pixart"]
         if "sana" in model_id.lower():
@@ -486,7 +494,16 @@ class DiffusionPipelineManager:
             for key in safety_modules:
                 extra_args[key] = safety_modules[key]
 
-        if pipe_type in ["variation", "upscaler"]:
+        if pipe_type == "hdit_plus":
+            pipeline = pipeline_class.from_pretrained(
+                model_id,
+                torch_dtype=pipeline_dtype,
+                token=config.get_huggingface_api_key() or None,
+                revision=config.get_config_value("hdit_plus_revisions", {}).get(model_id),
+            )
+            self.pipeline_versions[model_id] = {"latest_hash": pipeline.model_revision}
+            self.last_pipe_scheduler[model_id] = type(pipeline.scheduler).__name__
+        elif pipe_type in ["variation", "upscaler"]:
             logger.debug(f"Creating a ControlNet model for {model_id}")
             controlnet = ControlNetModel.from_pretrained(
                 "lllyasviel/control_v11f1e_sd15_tile", torch_dtype=pipeline_dtype
@@ -670,7 +687,9 @@ class DiffusionPipelineManager:
             )
         )
         model_id_lower = model_id.lower()
-        if (
+        if is_hdit_plus_model(model_id):
+            pipe_type = "hdit_plus"
+        elif (
             "z-image" in model_id_lower
             or "zimage" in model_id_lower
             or "z_image" in model_id_lower
@@ -759,7 +778,7 @@ class DiffusionPipelineManager:
         for model_id, record in list(self.pipelines.items()):
             if keep_model is not None and model_id == keep_model:
                 continue
-            if record.location == "cuda":
+            if record.on_gpu:
                 logger.info(f"Offloading pipeline {model_id} to CPU (delete_pipes).")
                 self._move_pipeline_to_device(record, "cpu")
         self._cleanup_cpu_memory_if_needed(
@@ -771,8 +790,9 @@ class DiffusionPipelineManager:
     def clear_cuda_cache(self):
         import ctypes
 
-        libc = ctypes.CDLL("libc.so.6")
-        libc.malloc_trim(0)
+        libc = ctypes.CDLL(None)
+        if hasattr(libc, "malloc_trim"):
+            libc.malloc_trim(0)
         gc.collect()
         if config.get_cuda_cache_clear_toggle():
             logger.info("Clearing the CUDA cache...")
