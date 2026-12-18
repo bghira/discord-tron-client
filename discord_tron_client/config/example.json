@@ -4,6 +4,7 @@
     "master_api_key": "",
     "model_path": "/home/user/.cache/huggingface/hub",
     "hdit_plus_revisions": {},
+    "hdit_plus_weights": {},
     "use_compel_prompt_weighting": true,
     "target_partition": "/dev/sda3",
     "llama_model_path": "/archive/models/LLaMA",

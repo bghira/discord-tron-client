@@ -500,6 +500,13 @@ class DiffusionPipelineManager:
                 torch_dtype=pipeline_dtype,
                 token=config.get_huggingface_api_key() or None,
                 revision=config.get_config_value("hdit_plus_revisions", {}).get(model_id),
+                weights=config.get_config_value("hdit_plus_weights", {}).get(model_id),
+            )
+            logger.info(
+                "Loaded HDiT+ %s at %s from %s",
+                model_id,
+                pipeline.model_revision,
+                pipeline.transformer_folder,
             )
             self.pipeline_versions[model_id] = {"latest_hash": pipeline.model_revision}
             self.last_pipe_scheduler[model_id] = type(pipeline.scheduler).__name__

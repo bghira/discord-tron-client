@@ -106,9 +106,9 @@ poetry run client > worker.log 2>&1
 ## SimpleTuner HDiT+
 
 Register the Hub ID as an image model on the master, then select it with
-`!model SimpleTuner/hdit-plus-512px-moe-10e`. Start with 512×512, 30 steps
-and guidance 4. For edits, use `SimpleTuner/hdit-plus-512px-edit`, attach a
-reference image and start with guidance 3. Both dimensions must be multiples
+`!model SimpleTuner/hdit-plus-512px-moe-10e`. For edits, use
+`SimpleTuner/hdit-plus-512px-edit`, attach a reference image and start
+with guidance 3. Both dimensions must be multiples
 of 8. The worker also recognizes the dense 128, 256 and 512 px checkpoints,
 the 128 px CC12M JSON model and the 10-expert edit model.
 
@@ -116,16 +116,29 @@ HDiT+ works directly in RGB. The worker skips Compel, SDXL refinement and
 ControlNet tiling. It loads SigLIP from `fancyfeast/so400m-long` and UMT5 from
 `google/umt5-base` on first use. For a JSON prompt, SigLIP receives
 `high_level_description` when present and UMT5 receives the full caption.
-For plain text, append `--coarse_loops=1` to override the checkpoint's loop count.
+For plain text, use `--coarse_loops=1` to override the checkpoint's loop count.
+The runner also accepts `--num_inference_steps=30` and `--guidance_scale=4`.
+It leaves the rest of the caption intact, including text after these options.
+
+Discord's defaults differ from the [512px MoE validation settings](https://huggingface.co/SimpleTuner/hdit-plus-512px-moe-10e).
+For a comparable run, use 512×512, 30 steps, guidance 4, the base style, an
+empty positive suffix and `blurry, cropped, ugly` as the negative prompt.
 
 The worker prefers the root export, then the highest numbered complete
 `checkpoint-N` folder. Within that folder it prefers `transformer_ema` over
-`transformer`. To pin a Hub revision, add a mapping to the worker's
-`config.json` and restart the worker to reload cached pipelines. For example,
-this selects a published edit MoE snapshot.
+`transformer`. To select regular or EMA weights explicitly, set
+`hdit_plus_weights` for that model in the worker's `config.json`. Only folders
+with the selected weights qualify. You can also pin a Hub revision with
+`hdit_plus_revisions`. Restart the worker after changing either setting. The
+worker logs the selected folder and includes it in PNG metadata when enabled.
+
+This example selects regular weights for text-to-image and pins a revision for edits.
 
 ```json
 {
+    "hdit_plus_weights": {
+        "SimpleTuner/hdit-plus-512px-moe-10e": "transformer"
+    },
     "hdit_plus_revisions": {
         "SimpleTuner/hdit-plus-512px-edit-moe-10e": "d8d0ea1d6d2ea1d5b575f33416f07f0b2414e37d"
     }

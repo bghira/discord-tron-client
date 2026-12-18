@@ -66,6 +66,11 @@ class HDiTPlusTests(unittest.TestCase):
         self.assertEqual(hdit._transformer_folder(files), "transformer")
         files |= files_for("transformer_ema")
         self.assertEqual(hdit._transformer_folder(files), "transformer_ema")
+        self.assertEqual(hdit._transformer_folder(files, "transformer"), "transformer")
+        with self.assertRaisesRegex(ValueError, "transformer_ema"):
+            hdit._transformer_folder(files_for("transformer"), "transformer_ema")
+        with self.assertRaisesRegex(ValueError, "weights must be"):
+            hdit._transformer_folder(files, "unknown")
         with self.assertRaisesRegex(ValueError, "No complete HDiT"):
             hdit._transformer_folder({"README.md", "optimizer.bin"})
 
@@ -106,6 +111,7 @@ class HDiTPlusTests(unittest.TestCase):
             )
             lookup.assert_called_once_with(root, revision="test", token="token")
             self.assertEqual(pipe.model_revision, "abc123")
+            self.assertEqual(pipe.transformer_folder, "transformer_ema")
             download.assert_called_once_with(
                 root, settings.name, revision="abc123", token="token"
             )
@@ -216,10 +222,33 @@ class HDiTPlusTests(unittest.TestCase):
             all(call.kwargs["penultimate"] for call in encode.call_args_list)
         )
 
+    def test_inline_controls_leave_the_rest_of_the_caption_intact(self):
+        runner = runner_map["hdit_plus"](
+            pipeline=Mock(), pipeline_manager=Mock(), diffusion_manager=Mock()
+        )
+        runner(
+            prompt="red cube --guidance_scale=4 --num_inference_steps 30 "
+            "left of the blue sphere --coarse_loops=2, on a table --blue background",
+            height=512,
+            width=512,
+            num_inference_steps=25,
+            guidance_scale=6,
+            generator=None,
+        )
+        args = runner.pipeline.call_args.kwargs
+        self.assertEqual(
+            args["prompt"],
+            "red cube left of the blue sphere, on a table --blue background",
+        )
+        self.assertEqual(args["guidance_scale"], 4)
+        self.assertEqual(args["num_inference_steps"], 30)
+        self.assertEqual(args["coarse_loops"], 2)
+
     def test_worker_dispatch_and_cached_runner(self):
         repo = "SimpleTuner/hdit-plus-512px-edit-moe-10e"
         pipe = tiny_pipeline(reference_conditioning=True)
         pipe.model_revision = "abc123"
+        pipe.transformer_folder = "transformer"
         cfg = dict(
             model=repo,
             seed=7,
@@ -243,7 +272,12 @@ class HDiTPlusTests(unittest.TestCase):
         with patch.object(
             diffusion.config, "get_huggingface_api_key", return_value=None
         ), patch.object(
-            diffusion.config, "get_config_value", return_value={repo: "test"}
+            diffusion.config,
+            "get_config_value",
+            side_effect=lambda key, default: {
+                "hdit_plus_revisions": {repo: "test"},
+                "hdit_plus_weights": {repo: "transformer"},
+            }.get(key, default),
         ), patch.object(
             hdit.HDiTPlusPipeline, "from_pretrained", return_value=pipe
         ) as load, patch.object(
@@ -251,24 +285,32 @@ class HDiTPlusTests(unittest.TestCase):
             "__call__",
             return_value=SimpleNamespace(images=[ref]),
         ) as run:
-            for prompt, image in [
-                ("red cube --coarse_loops=2", None),
-                ('{"style":"red -- cube"}', ref),
+            for prompt, suffix, image in [
+                ("red cube", "", None),
+                ("red cube --coarse_loops=2", "on a table", None),
+                ('{"style":"red --coarse_loops=3 cube"}', "on a table", ref),
             ]:
+                cfg["positive_prompt"] = suffix
                 actual = manager.get_pipe(cfg, repo, prompt_variation=image is not None)
                 out = worker._generate_image_with_pipe(
                     actual, prompt, 24, 16, 3, "red", cfg, image
                 )
                 self.assertEqual(out[0].info["model_hash"], "abc123")
+                self.assertEqual(out[0].info["hdit_plus_weights"], "transformer")
                 self.assertEqual(out[0].info["seed"], "7")
         load.assert_called_once()
         self.assertEqual(load.call_args.kwargs["revision"], "test")
+        self.assertEqual(load.call_args.kwargs["weights"], "transformer")
         self.assertIsInstance(
             manager.pipeline_runner["runner"], runner_map["hdit_plus"]
         )
         self.assertEqual(run.call_args_list[0].kwargs["prompt"], "red cube")
-        self.assertEqual(run.call_args_list[0].kwargs["coarse_loops"], 2)
-        self.assertEqual(run.call_args.kwargs["prompt"], '{"style":"red -- cube"}')
+        self.assertEqual(run.call_args_list[1].kwargs["prompt"], "red cube on a table")
+        self.assertEqual(run.call_args_list[1].kwargs["coarse_loops"], 2)
+        self.assertEqual(
+            run.call_args.kwargs["prompt"], '{"style":"red --coarse_loops=3 cube"}'
+        )
+        self.assertIsNone(run.call_args.kwargs["coarse_loops"])
         self.assertIs(run.call_args.kwargs["image"], ref)
         self.assertEqual(run.call_args.kwargs["num_images_per_prompt"], 2)
         self.assertEqual(run.call_args.kwargs["height"], 16)

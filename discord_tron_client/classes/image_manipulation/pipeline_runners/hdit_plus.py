@@ -1,7 +1,29 @@
+import re
+
 from .base_runner import BasePipelineRunner
 
 
 class HDiTPlusPipelineRunner(BasePipelineRunner):
+    @staticmethod
+    def _extract_parameters(prompt: str) -> tuple[str, dict]:
+        # Structured captions may contain literal options inside a JSON value.
+        if prompt.lstrip().startswith("{"):
+            return prompt, {}
+
+        # Consume only the option and its value. A style or saved suffix can follow.
+        params = {}
+
+        def extract(match):
+            params[match[1]] = match[2]
+            return ""
+
+        prompt = re.sub(
+            r"(?:^|\s+)--(coarse_loops|num_inference_steps|guidance_scale)(?:=|\s+)([^\s,]+)",
+            extract,
+            prompt,
+        )
+        return prompt.strip() if params else prompt, params
+
     def __call__(
         self,
         *,
@@ -17,10 +39,7 @@ class HDiTPlusPipelineRunner(BasePipelineRunner):
         user_config=None,
         **kwargs
     ):
-        # Structured captions may contain literal "--" inside a JSON value.
-        params = {}
-        if not prompt.lstrip().startswith("{"):
-            prompt, params = self._extract_parameters(prompt)
+        prompt, params = self._extract_parameters(prompt)
         loops = params.get("coarse_loops", (user_config or {}).get("hdit_coarse_loops"))
         return self.pipeline(
             prompt=prompt,

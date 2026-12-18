@@ -252,6 +252,9 @@ class PipelineRunner:
             pooled_embed = None
             negative_pooled_embed = None
             positive_prompt = user_config.get("positive_prompt", None)
+            # Both HDiT+ tokenizers encode the space added by an empty suffix.
+            if is_hdit and positive_prompt is not None:
+                positive_prompt = positive_prompt.strip() or None
             if not structured and positive_prompt is not None:
                 prompt = f"{prompt} {positive_prompt}"
             user_style = user_config.get("style", None)
@@ -670,6 +673,8 @@ class PipelineRunner:
             "guidance_scaling": guidance_scale,
             "strength": user_config.get("strength", 0.5),
         }
+        if is_hdit and hasattr(pipe, "transformer_folder"):
+            image_params["hdit_plus_weights"] = pipe.transformer_folder
         return self._encode_output(
             new_image, positive_prompt, user_config, image_params
         )
@@ -936,6 +941,8 @@ class PipelineRunner:
             ).get("last_modified", "unknown"),
             "sampler": sampler_string,
         }
+        if "hdit_plus_weights" in image_params:
+            attributes["hdit_plus_weights"] = image_params["hdit_plus_weights"]
         if not user_config.get("encode_metadata", True) or not hasattr(image, "save"):
             return image
         return ImageMetadata.encode(image, user_config, attributes)

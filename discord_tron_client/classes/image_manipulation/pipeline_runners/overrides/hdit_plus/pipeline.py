@@ -21,18 +21,22 @@ def is_hdit_plus_model(model_id: str) -> bool:
     return bool(re.search(r"(?:^|/)hdit(?:[-_]?plus|\+)(?:[-_]|$)", model_id, re.I))
 
 
-def _transformer_folder(files: set[str]) -> str:
+def _transformer_folder(files: set[str], weights: str | None = None) -> str:
     """Prefer a complete root export, then the highest numbered checkpoint."""
+    if weights not in (None, "transformer", "transformer_ema"):
+        raise ValueError("HDiT+ weights must be 'transformer' or 'transformer_ema'.")
     candidates = []
     for filename in files:
         match = re.fullmatch(r"(?:checkpoint-(\d+)/)?(transformer(?:_ema)?)/config.json", filename)
         if match:
             step, kind = match.groups()
+            if weights is not None and kind != weights:
+                continue
             folder = filename.rsplit("/", 1)[0]
             if f"{folder}/diffusion_pytorch_model.safetensors" in files:
                 candidates.append((step is None, int(step or 0), kind == "transformer_ema", folder))
     if not candidates:
-        raise ValueError("No complete HDiT+ transformer checkpoint found in this repository.")
+        raise ValueError(f"No complete HDiT+ {weights or 'transformer'} checkpoint found in this repository.")
     return max(candidates)[-1]
 
 
@@ -50,13 +54,13 @@ class HDiTPlusPipeline(DiffusionPipeline):
         )
 
     @classmethod
-    def from_pretrained(cls, model_id, *, torch_dtype=torch.bfloat16, token=None, revision=None):
+    def from_pretrained(cls, model_id, *, torch_dtype=torch.bfloat16, token=None, revision=None, weights=None):
         from transformers import GemmaTokenizer, SiglipTextModel, T5Tokenizer, UMT5EncoderModel
 
         # Training repositories can change between fetching config and weights.
         info = model_info(model_id, revision=revision, token=token)
         files = {item.rfilename for item in info.siblings}
-        folder = _transformer_folder(files)
+        folder = _transformer_folder(files, weights)
         settings = str(PurePosixPath(folder).parent / "simpletuner_config.json")
         shift = 3.0
         if settings in files:
@@ -80,6 +84,7 @@ class HDiTPlusPipeline(DiffusionPipeline):
             tokenizer_2=T5Tokenizer.from_pretrained(UMT5_REPO, token=token),
         )
         pipeline.model_revision = info.sha
+        pipeline.transformer_folder = folder
         return pipeline
 
     def encode_prompt(self, prompt):
